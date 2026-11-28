@@ -1,0 +1,10 @@
+{
+    "profile":  "example",
+    "username":  "",
+    "password":  "",
+    "ssid":  "",
+    "checkUrl":  "http://connect.rom.miui.com/generate_204",
+    "checkIntervalSec":  20,
+    "maxAttemptsPerCycle":  3,
+    "retryCooldownSec":  300
+}
