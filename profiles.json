@@ -1,0 +1,50 @@
+{
+  "_readme": "每个键 = 一个学校 profile 的名字，config.json 里的 profile 字段指向这里某个键。下划线开头的键只作注释，程序会忽略。除本文件外，也支持「一所学校一个文件」的写法：profiles/<名字>.json（两者都支持）。",
+
+  "_template": {
+    "_comment": "复制这一段改成你自己学校。TODO 处必须替换。",
+    "name": "TODO 学校名称 · 认证门户说明",
+    "portalHost": "TODO 门户地址，例如 10.0.0.1:8080 或 portal.example.edu.cn",
+    "portalUrlPattern": "wlanuserip|nasip|portal|login",
+    "paramRegex": "TODO 从门户页 HTML 取出动态参数的正则，例如 challenge=([0-9a-f]+)",
+    "submit": {
+      "path": "/TODO/登录接口路径",
+      "method": "POST",
+      "fields": {
+        "username": "{username}",
+        "password": "{password}",
+        "TODO_其他固定字段": "TODO_固定值",
+        "TODO_动态参数": "{param}"
+      }
+    },
+    "successRegex": "TODO 成功时页面出现的文字",
+    "alreadyOnlineRegex": "已在线|已经在网",
+    "failRegex": "TODO 失败时的文字",
+    "failReasonRegex": "TODO 提取失败原因的正则",
+    "notes": "写清楚你学校的门户特征与踩过的坑"
+  },
+
+  "example": {
+    "_comment": "占位示例：地址和字段都是虚构的，用来演示格式，不能直接用。",
+    "name": "示例学校（占位，请勿直接使用）",
+    "portalHost": "10.0.0.1:8080",
+    "portalUrlPattern": "wlanuserip|nasip",
+    "paramRegex": "paramStr=([^\"'&\\s<>]+)",
+    "submit": {
+      "path": "/page_auth.jsp",
+      "method": "POST",
+      "fields": {
+        "UserType": "1",
+        "paramStr": "{param}",
+        "pwdType": "1",
+        "UserName": "{username}",
+        "PassWord": "{password}"
+      }
+    },
+    "successRegex": "登录成功",
+    "alreadyOnlineRegex": "已在线|已经在网|重复登录",
+    "failRegex": "登录失败",
+    "failReasonRegex": "失败原因[:：]?\\s*([^。]*)",
+    "notes": "示例：登录接口是 POST 到 /page_auth.jsp，动态参数叫 paramStr，成功时页面出现「登录成功」。"
+  }
+}
