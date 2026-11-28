@@ -1,11 +1,5 @@
-# CampusAutoLogin.ps1
-# 通用校园网「网页认证门户」自动登录引擎（profile 驱动）
-#
-# 用法：
-#   -Once -DryRun          只抓门户/取动态参数，不提交账号密码
-#   -Once                  只跑一轮
-#   -Once -Force           跳过在线检测，强制提交一次（排查用）
-#   （无参数）             常驻：在线时安静待着，掉线自动重连
+# CampusAutoLogin — 通用校园网网页认证引擎（profile 驱动）
+# 参数：-Once 跑一轮 | -DryRun 只取参数不提交 | -Force 跳过在线检测 | -Probe 网关诊断 | 无参数=常驻
 
 [CmdletBinding()]
 param(
@@ -93,7 +87,7 @@ function Find-PortalUrlFromGateway {
     foreach ($probe in $probes) {
         if ([string]::IsNullOrWhiteSpace($probe)) { continue }
 
-        # 方式一：允许跟随跳转，跳完之后的最终地址里通常就带网关参数
+        # 方式一：允许跟随跳转，最终地址通常带网关参数
         try {
             $r = Invoke-WebRequest -Uri $probe -UseBasicParsing -TimeoutSec 8 -MaximumRedirection 5 -ErrorAction Stop
             $final = ''
@@ -105,7 +99,7 @@ function Find-PortalUrlFromGateway {
             $hit = Get-UrlFromHtml -Html ([string]$r.Content) -Pattern $UrlPattern
             if ($hit) { Write-Log ('网关跳转（页面内）: ' + $hit); return $hit }
         } catch {
-            # 方式二：有些网关在 PowerShell 里以异常形式给出 302
+            # 方式二：302 以异常形式返回
             $resp = $_.Exception.Response
             if ($resp) {
                 try {
