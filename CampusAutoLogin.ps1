@@ -12,6 +12,7 @@ param(
     [switch]$Once,
     [switch]$DryRun,
     [switch]$Force,
+    [switch]$Probe,
     [switch]$Quiet,
     [string]$Profile = '',       # 覆盖 config.json 里的 profile
     [string]$PortalUrl = '',     # 手动指定门户地址（排查用）
@@ -81,33 +82,74 @@ function Test-Online {
 # 让认证网关跳一次，拿到带客户端参数的门户地址（多数 portal 都这样）
 function Find-PortalUrlFromGateway {
     param([string]$CheckUrl, [string]$PortalHost, [string]$UrlPattern)
-    if (-not $UrlPattern) { $UrlPattern = 'wlanuserip|paramStr|portal' }
-    $loc = $null
-    $html = ''
-    try {
-        Invoke-WebRequest -Uri $CheckUrl -UseBasicParsing -TimeoutSec 8 -MaximumRedirection 0 -ErrorAction Stop | Out-Null
-        return $null   # 没被拦，说明已经在线
-    } catch {
-        $resp = $_.Exception.Response
-        if (-not $resp) { return $null }
-        try { $loc = [string]$resp.Headers['Location'] } catch { }
+    if (-not $UrlPattern) { $UrlPattern = 'wlanuserip|nasip|paramStr|portal' }
+
+    $probes = @()
+    if ($CheckUrl) { $probes += $CheckUrl }
+    $probes += 'http://www.msftconnecttest.com/connecttest.txt'
+    $probes += 'http://connectivitycheck.gstatic.com/generate_204'
+    $probes += 'http://1.1.1.1/'
+
+    foreach ($probe in $probes) {
+        if ([string]::IsNullOrWhiteSpace($probe)) { continue }
+
+        # 方式一：允许跟随跳转，跳完之后的最终地址里通常就带网关参数
         try {
-            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
-            $html = $sr.ReadToEnd(); $sr.Close()
-        } catch { }
+            $r = Invoke-WebRequest -Uri $probe -UseBasicParsing -TimeoutSec 8 -MaximumRedirection 5 -ErrorAction Stop
+            $final = ''
+            try { $final = [string]$r.BaseResponse.ResponseUri } catch { }
+            if ($final -and ($final -match $UrlPattern)) {
+                Write-Log ('网关跳转（跟随跳转）: ' + $final)
+                return $final
+            }
+            $hit = Get-UrlFromHtml -Html ([string]$r.Content) -Pattern $UrlPattern
+            if ($hit) { Write-Log ('网关跳转（页面内）: ' + $hit); return $hit }
+        } catch {
+            # 方式二：有些网关在 PowerShell 里以异常形式给出 302
+            $resp = $_.Exception.Response
+            if ($resp) {
+                try {
+                    $loc = [string]$resp.Headers['Location']
+                    if ($loc) {
+                        if ($loc -match '^/') { $loc = 'http://' + $PortalHost + $loc }
+                        if ($loc -match $UrlPattern) {
+                            Write-Log ('网关跳转（Location）: ' + $loc)
+                            return $loc
+                        }
+                    }
+                } catch { }
+                try {
+                    $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                    $body = $sr.ReadToEnd(); $sr.Close()
+                    $hit = Get-UrlFromHtml -Html $body -Pattern $UrlPattern
+                    if ($hit) { Write-Log ('网关跳转（异常页内）: ' + $hit); return $hit }
+                } catch { }
+            }
+        }
+    }
+    return $null
+}
+
+# 从 HTML 里挖出带网关参数的地址：meta refresh / JS 跳转 / 裸 URL
+function Get-UrlFromHtml {
+    param([string]$Html, [string]$Pattern)
+    if ([string]::IsNullOrWhiteSpace($Html)) { return $null }
+    $h = $Html -replace '&amp;', '&'
+
+    $m = [regex]::Match($h, '(?i)<meta[^>]+http-equiv\s*=\s*["'']?refresh["'']?[^>]*content\s*=\s*["''][^"'']*url=([^"'']+)')
+    if ($m.Success) {
+        $u = $m.Groups[1].Value.Trim()
+        if ($u -match $Pattern) { return $u }
     }
 
-    $cands = @()
-    if ($loc) {
-        if ($loc -match '^/') { $loc = 'http://' + $PortalHost + $loc }
-        $cands += $loc
+    foreach ($mm in [regex]::Matches($h, '(?i)location(?:\.href)?\s*=\s*["'']([^"'']+)["'']|location\.replace\s*\(\s*["'']([^"'']+)["'']')) {
+        $u = $null
+        if ($mm.Groups[1].Success) { $u = $mm.Groups[1].Value } else { $u = $mm.Groups[2].Value }
+        if ($u -and ($u -match $Pattern)) { return $u }
     }
-    if ($html) {
-        foreach ($mm in [regex]::Matches($html, 'https?://[^\s"''<>]+')) { $cands += $mm.Value }
-    }
-    foreach ($c in $cands) {
-        if ($c -match $UrlPattern) { return $c }
-    }
+
+    $mm2 = [regex]::Match($h, 'https?://[^\s"''<>]+')
+    if ($mm2.Success -and ($mm2.Value -match $Pattern)) { return $mm2.Value }
     return $null
 }
 
@@ -253,8 +295,15 @@ function Invoke-Login {
 function Connect-Wifi {
     param([string]$Ssid)
     if ([string]::IsNullOrWhiteSpace($Ssid)) { return }
+
+    # netsh 输出是系统 OEM 编码（中文系统为 GBK），不切编码中文 SSID 会乱码
     $out = ''
+    $prevEnc = $null
+    try { $prevEnc = [Console]::OutputEncoding } catch { }
+    try { [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936) } catch { }
     try { $out = (netsh wlan show interfaces 2>&1 | Out-String) } catch { $out = '' }
+    try { if ($prevEnc) { [Console]::OutputEncoding = $prevEnc } } catch { }
+
     if ([string]::IsNullOrWhiteSpace($out) -or $out -match 'requires elevation|error 5|no wireless') {
         if (-not $script:WifiWarned) {
             Write-Log '读不到无线网卡状态（有线或权限受限），跳过 Wi-Fi 自动连接' 'WARN'
@@ -262,11 +311,13 @@ function Connect-Wifi {
         }
         return
     }
+
     $cur = ''
     $m = [regex]::Match($out, '(?m)^\s*SSID\s*:\s*(.+?)\s*$')
     if ($m.Success) { $cur = $m.Groups[1].Value.Trim() }
+
     if ($cur -eq $Ssid) { return }
-    if (-not [string]::IsNullOrWhiteSpace($cur)) {
+    if ((-not [string]::IsNullOrWhiteSpace($cur)) -and ($cur -notmatch '[\uFFFD?]')) {
         Write-Log ("当前连的是 '" + $cur + "'，不是目标网络，保持不动")
         return
     }
@@ -289,8 +340,47 @@ if (-not $Cfg.checkIntervalSec)  { $Cfg | Add-Member -NotePropertyName checkInte
 if (-not $Cfg.maxAttemptsPerCycle){ $Cfg | Add-Member -NotePropertyName maxAttemptsPerCycle -NotePropertyValue 3 -Force }
 if (-not $Cfg.retryCooldownSec)  { $Cfg | Add-Member -NotePropertyName retryCooldownSec  -NotePropertyValue 300 -Force }
 
-Write-Log ('=== CampusAutoLogin 启动 (profile=' + $P._name + ', Once=' + $Once + ', DryRun=' + $DryRun + ', Force=' + $Force + ') ===')
+Write-Log ('=== CampusAutoLogin 启动 (profile=' + $P._name + ', Once=' + $Once + ', DryRun=' + $DryRun + ', Force=' + $Force + ', Probe=' + $Probe + ') ===')
 if ($P.name) { Write-Log ('适配目标: ' + $P.name) }
+
+# 诊断模式：把各探测地址的真实返回打出来，用来判断网关到底怎么拦的
+if ($Probe) {
+    Write-Log '=== 网关探测诊断 ==='
+    $probeUrls = @()
+    if ($Cfg.checkUrl) { $probeUrls += $Cfg.checkUrl }
+    $probeUrls += 'http://www.msftconnecttest.com/connecttest.txt'
+    $probeUrls += 'http://connectivitycheck.gstatic.com/generate_204'
+    $probeUrls += 'http://1.1.1.1/'
+    $probeUrls += ('http://' + $P.portalHost + '/')
+
+    foreach ($u in $probeUrls) {
+        try {
+            $r = Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 8 -MaximumRedirection 5 -ErrorAction Stop
+            $final = ''
+            try { $final = [string]$r.BaseResponse.ResponseUri } catch { }
+            Write-Log ('[PROBE] ' + $u + ' -> HTTP ' + $r.StatusCode + '  最终地址=' + $final)
+            if ($r.Content -and ([string]$r.Content).Length -lt 4000) {
+                $t = Get-ResponseText -Html ([string]$r.Content)
+                if ($t.Length -gt 150) { $t = $t.Substring(0, 150) }
+                if ($t) { Write-Log ('        页面文字: ' + $t) }
+            }
+        } catch {
+            $resp = $_.Exception.Response
+            if ($resp) {
+                $loc = ''
+                try { $loc = [string]$resp.Headers['Location'] } catch { }
+                Write-Log ('[PROBE] ' + $u + ' -> HTTP ' + [int]$resp.StatusCode + '  Location=' + $loc)
+            } else {
+                Write-Log ('[PROBE] ' + $u + ' -> 失败: ' + $_.Exception.Message) 'WARN'
+            }
+        }
+    }
+
+    $gw = Find-PortalUrlFromGateway -CheckUrl $Cfg.checkUrl -PortalHost $P.portalHost -UrlPattern $P.portalUrlPattern
+    if ($gw) { Write-Log ('✅ 能解析到带参数的门户地址: ' + $gw) }
+    else { Write-Log '❌ 解析不到带参数的门户地址（这会导致认证失败）' 'WARN' }
+    exit 0
+}
 
 if (-not ($Once -or $DryRun -or $Force)) {
     $script:Mutex = New-Object System.Threading.Mutex($false, 'CampusAutoLoginMutex')
