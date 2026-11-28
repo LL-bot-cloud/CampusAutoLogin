@@ -1,0 +1,23 @@
+# 本地配置：含明文账号密码，绝对不要提交
+config.json
+config.local.json
+
+# 运行时文件
+login.log
+pid.txt
+stop.flag
+last-portal.txt
+run-hidden.vbs
+
+# 系统垃圾
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 打包产物
+*.zip
